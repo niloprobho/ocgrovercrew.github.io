@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102a43">
+  <title>Live Data Portal</title>
+  <meta name="description" content="A live, searchable webpage powered by Google Sheets.">
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <style>
+    :root{--navy:#102a43;--blue:#176b87;--teal:#2a9d8f;--ink:#172b4d;--muted:#64748b;--line:#e5edf3;--paper:#f4f7fb}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+    .hero{background:linear-gradient(120deg,#102a43,#176b87 65%,#2a9d8f);color:white;padding:42px 20px 54px}
+    .wrap{max-width:1180px;margin:auto}.eyebrow{font-size:12px;letter-spacing:.16em;text-transform:uppercase;opacity:.78;font-weight:700}
+    h1{font-size:clamp(28px,4vw,42px);line-height:1.1;margin:10px 0}.subtitle{max-width:650px;color:#e3f2f5;margin:0}
+    main{max-width:1180px;margin:-26px auto 50px;padding:0 18px}.panel{background:white;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px #102a4310;overflow:hidden}
+    .toolbar{padding:20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+    .search{flex:1;min-width:220px;position:relative}.search input{width:100%;padding:12px 14px 12px 42px;border:1px solid #d9e3ec;border-radius:11px;font:inherit;outline:none}
+    .search input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #176b8718}.search span{position:absolute;left:14px;top:10px;color:var(--muted);font-size:18px}
+    button{border:0;border-radius:10px;padding:12px 16px;background:var(--navy);color:white;font:600 14px inherit;cursor:pointer}
+    button:hover{background:var(--blue)}.status{padding:0 20px 14px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .table-scroll{overflow:auto;max-height:68vh}table{border-collapse:separate;border-spacing:0;width:100%;min-width:620px}
+    th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top;max-width:360px;white-space:pre-wrap;overflow-wrap:anywhere}
+    th{position:sticky;top:0;background:#f7fafc;color:#334e68;font-size:12px;text-transform:uppercase;letter-spacing:.055em;z-index:1;cursor:pointer}
+    th:hover{background:#edf4f8}tbody tr:hover{background:#f8fbfd}td{color:#334155}
+    .empty{text-align:center;padding:42px 18px;color:var(--muted)}.footer{padding:18px 20px;color:var(--muted);font-size:12px;text-align:center}
+    .error{color:#a33b35;background:#fff5f4;border:1px solid #f2d0cc;padding:14px 16px;margin:16px 20px;border-radius:10px}
+    @media(max-width:600px){.hero{padding:32px 18px 46px}.toolbar{padding:15px}.status{padding:0 15px 12px}th,td{padding:11px 12px}}
+  </style>
+</head>
+<body>
+  <header class="hero"><div class="wrap">
+    <div class="eyebrow">Live information portal</div>
+    <h1 id="pageTitle">Live Data Portal</h1>
+    <p class="subtitle">Information published from our Google Sheets source. The table refreshes automatically when the source is updated.</p>
+  </div></header>
+  <main><section class="panel" aria-label="Live spreadsheet data">
+    <div class="toolbar">
+      <label class="search"><span>⌕</span><input id="search" type="search" placeholder="Search all records…" aria-label="Search records"></label>
+      <button id="refresh" type="button">↻ Refresh data</button>
+    </div>
+    <div class="status"><span id="count">Loading records…</span><span id="updated">Connecting to Google Sheets</span></div>
+    <div id="message" role="status"></div>
+    <div class="table-scroll"><table id="dataTable"><thead></thead><tbody></tbody></table></div>
+    <div class="empty" id="empty" hidden>No matching records found.</div>
+    <div class="footer">Live data from Google Sheets · Refreshes automatically every 60 seconds</div>
+  </section></main>
+<script>
+  // Published CSV source. Keep this public link restricted to non-confidential data.
+  const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRljJE7Oe36PEziGew4pMqcFuvPb2EUMFtzrytyu4U3gk_OMjoMI2oAW_im5II0XXaupiyXwVaNyCHO/pub?gid=0&single=true&output=csv";
+  const REFRESH_MS = 60000;
+  let rows = [], headers = [], sortState = {col:-1, asc:true};
+  const $ = id => document.getElementById(id);
+  function safeText(value){return value == null ? "" : String(value)}
+  function render(){
+    const term = $("search").value.trim().toLocaleLowerCase();
+    let filtered = rows.filter(row => !term || row.some(v => safeText(v).toLocaleLowerCase().includes(term)));
+    if(sortState.col >= 0) filtered.sort((a,b)=>{
+      const x=safeText(a[sortState.col]), y=safeText(b[sortState.col]);
+      return (x.localeCompare(y,undefined,{numeric:true,sensitivity:"base"}))*(sortState.asc?1:-1);
+    });
+    $("count").textContent = `${filtered.length} of ${rows.length} records`;
+    $("empty").hidden = filtered.length !== 0;
+    const body = $("dataTable").querySelector("tbody"); body.replaceChildren();
+    filtered.forEach(row=>{
+      const tr=document.createElement("tr");
+      headers.forEach((_,i)=>{const td=document.createElement("td");td.textContent=safeText(row[i]);tr.appendChild(td)});
+      body.appendChild(tr);
+    });
+  }
+  function buildHeaders(){
+    const head=$("dataTable").querySelector("thead");head.replaceChildren();
+    const tr=document.createElement("tr");
+    headers.forEach((name,i)=>{const th=document.createElement("th");th.textContent=name || `Column ${i+1}`;th.title="Click to sort";
+      th.addEventListener("click",()=>{sortState={col:i,asc:sortState.col===i?!sortState.asc:true};render()});tr.appendChild(th)});
+    head.appendChild(tr);
+  }
+  async function loadData(){
+    $("refresh").disabled=true;$("refresh").textContent="Loading…";
+    try{
+      const url=CSV_URL+(CSV_URL.includes("?")?"&":"?")+"_="+Date.now();
+      const response=await fetch(url,{cache:"no-store"});
+      if(!response.ok) throw new Error(`Google Sheets returned HTTP ${response.status}`);
+      const csv=await response.text();
+      const parsed=Papa.parse(csv,{skipEmptyLines:"greedy"});
+      if(parsed.errors.length && !parsed.data.length) throw new Error(parsed.errors[0].message);
+      const matrix=parsed.data;
+      if(!matrix.length) throw new Error("The published sheet appears to be empty.");
+      headers=matrix[0].map((v,i)=>safeText(v).trim()||`Column ${i+1}`);
+      rows=matrix.slice(1).filter(r=>r.some(v=>safeText(v).trim()!==""));
+      buildHeaders();render();
+      $("updated").textContent="Last refreshed: "+new Date().toLocaleString();
+      $("message").replaceChildren();
+    }catch(err){
+      $("message").innerHTML="";
+      const box=document.createElement("div");box.className="error";
+      box.textContent="Unable to load the published sheet. Check that the CSV is published publicly and that the link is correct. Details: "+err.message;
+      $("message").appendChild(box);
+      $("updated").textContent="Refresh failed";
+    }finally{$("refresh").disabled=false;$("refresh").textContent="↻ Refresh data"}
+  }
+  $("search").addEventListener("input",render);
+  $("refresh").addEventListener("click",loadData);
+  loadData();setInterval(loadData,REFRESH_MS);
+</script>
+</body></html>
